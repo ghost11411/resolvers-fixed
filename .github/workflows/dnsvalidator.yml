@@ -2,8 +2,8 @@ name: dnsvalidator
 
 on:
   schedule:
-    # Run every 1 hour
-    - cron: '0 * * * *'
+    # Run every day at 6:00 AM IST (00:30 UTC)
+    - cron: '30 0 * * *'
   push:
     branches:
       - main
@@ -53,13 +53,25 @@ jobs:
         run: |
           git config --global user.name 'GitHub Actions'
           git config --global user.email 'actions@users.noreply.github.com'
-          git add .
-          
-          # Check if there are changes before committing
-          if ! git diff --cached --exit-code; then
+
+          # The workflows start at the same time, so commit only this workflow's
+          # files on top of the newest main, and try again if another push was first
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset -q origin/main
+            git add resolvers.txt
+
+            # Check if there are changes before committing
+            if git diff --cached --quiet; then
+              echo "No changes to commit"
+              exit 0
+            fi
+
             IST_DATE=$(TZ='Asia/Kolkata' date +'%a %b %d %H:%M:%S IST %Y')
-            git commit -m "Updated List: $IST_DATE"
-            git push
-          else
-            echo "No changes to commit"
-          fi
+            git commit -q -m "Updated List: $IST_DATE"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1

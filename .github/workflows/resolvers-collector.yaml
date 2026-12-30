@@ -2,8 +2,8 @@ name: resolvers-collector
 
 on:
   schedule:
-    # Run every 10 minutes
-    - cron: '*/10 * * * *'
+    # Run every day at 6:00 AM IST (00:30 UTC)
+    - cron: '30 0 * * *'
   push:
     branches:
       - main
@@ -99,7 +99,14 @@ jobs:
 
           # Loop over each repository
           for i in "${!repos[@]}"; do
-              commit_info=$(curl -s -H "Authorization: token $GITHUB_TOKEN" "${repos[i]}" | jq -r '.[0].commit.committer.date')
+              # -L follows repositories that were renamed or moved
+              commit_info=$(curl -sL -H "Authorization: token $GITHUB_TOKEN" "${repos[i]}" | jq -r '.[0].commit.committer.date // empty' || true)
+
+              # One broken source must not stop the others
+              if [ -z "$commit_info" ]; then
+                echo "SKIPPING: no update date found for ${repos[i]}"
+                continue
+              fi
               
               # Extract the commit date of the most recent commit
               commit_date_sec=$(date -d "$commit_info" +%s)
@@ -186,13 +193,25 @@ jobs:
         run: |
           git config --global user.name 'GitHub Actions'
           git config --global user.email 'actions@users.noreply.github.com'
-          git add .
-          
-          # Check if there are changes before committing
-          if ! git diff --cached --exit-code; then
+
+          # The workflows start at the same time, so commit only this workflow's
+          # files on top of the newest main, and try again if another push was first
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset -q origin/main
+            git add stable_resolvers.txt unstable_resolvers.txt
+
+            # Check if there are changes before committing
+            if git diff --cached --quiet; then
+              echo "No changes to commit"
+              exit 0
+            fi
+
             IST_DATE=$(TZ='Asia/Kolkata' date +'%a %b %d %H:%M:%S IST %Y')
-            git commit -m "Updated List: $IST_DATE"
-            git push
-          else
-            echo "No changes to commit"
-          fi
+            git commit -q -m "Updated List: $IST_DATE"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          exit 1
